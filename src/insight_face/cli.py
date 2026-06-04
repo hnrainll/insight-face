@@ -90,10 +90,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--providers",
         nargs="+",
-        default=None,
+        default=["CPUExecutionProvider"],
         help=(
-            "ONNX Runtime providers. Defaults to automatic selection, preferring "
-            "CoreMLExecutionProvider on macOS when available."
+            "ONNX Runtime providers. Default: CPUExecutionProvider"
         ),
     )
     parser.add_argument(
@@ -175,11 +174,7 @@ def resolve_providers(requested_providers: list[str] | None) -> list[str]:
 
     available_providers = ort.get_available_providers()
     LOGGER.info("Available ONNX Runtime providers: %s", available_providers)
-    preferred_order = [
-        "CoreMLExecutionProvider",
-        "CPUExecutionProvider",
-    ]
-    selected = [provider for provider in preferred_order if provider in available_providers]
+    selected = ["CPUExecutionProvider"] if "CPUExecutionProvider" in available_providers else []
     if not selected:
         raise SystemExit(
             f"No supported ONNX Runtime providers available. Found: {available_providers}"

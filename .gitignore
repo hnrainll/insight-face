@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 matches/
 logs/
+.DS_Store
