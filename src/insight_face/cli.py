@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+import onnxruntime as ort
 from insightface.app import FaceAnalysis
 from PIL import Image, UnidentifiedImageError
 
@@ -89,16 +90,28 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--providers",
         nargs="+",
-        default=["CPUExecutionProvider"],
-        help="ONNX Runtime providers. Default: CPUExecutionProvider",
+        default=None,
+        help=(
+            "ONNX Runtime providers. Defaults to automatic selection, preferring "
+            "CoreMLExecutionProvider on macOS when available."
+        ),
     )
     parser.add_argument(
         "--det-size",
         type=int,
         nargs=2,
         metavar=("WIDTH", "HEIGHT"),
-        default=(640, 640),
-        help="Detection input size. Default: 640 640",
+        default=(480, 480),
+        help="Detection input size. Default: 480 480",
+    )
+    parser.add_argument(
+        "--max-image-size",
+        type=int,
+        default=1600,
+        help=(
+            "Resize images before detection so the longest edge is at most this size. "
+            "Use 0 to disable resizing. Default: 1600"
+        ),
     )
     return parser.parse_args()
 
@@ -120,14 +133,63 @@ def collect_images(directory: Path, exclude_dirs: set[Path] | None = None) -> li
     )
 
 
-def load_image(image_path: Path) -> np.ndarray | None:
+def load_image(image_path: Path, max_image_size: int) -> np.ndarray | None:
     try:
         with Image.open(image_path) as image:
             rgb = image.convert("RGB")
+            rgb = resize_image_if_needed(rgb, max_image_size)
             array = np.array(rgb)
     except (UnidentifiedImageError, OSError):
         return None
     return array[:, :, ::-1]
+
+
+def resize_image_if_needed(image: Image.Image, max_image_size: int) -> Image.Image:
+    if max_image_size <= 0:
+        return image
+
+    width, height = image.size
+    longest_edge = max(width, height)
+    if longest_edge <= max_image_size:
+        return image
+
+    scale = max_image_size / longest_edge
+    resized = image.resize(
+        (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+        Image.Resampling.LANCZOS,
+    )
+    LOGGER.debug(
+        "Resized image from %sx%s to %sx%s",
+        width,
+        height,
+        resized.size[0],
+        resized.size[1],
+    )
+    return resized
+
+
+def resolve_providers(requested_providers: list[str] | None) -> list[str]:
+    if requested_providers:
+        LOGGER.info("Using user-specified ONNX Runtime providers: %s", requested_providers)
+        return requested_providers
+
+    available_providers = ort.get_available_providers()
+    preferred_order = [
+        "CoreMLExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+    selected = [provider for provider in preferred_order if provider in available_providers]
+    if not selected:
+        raise SystemExit(
+            f"No supported ONNX Runtime providers available. Found: {available_providers}"
+        )
+
+    LOGGER.info(
+        "Auto-selected ONNX Runtime providers: %s (available=%s)",
+        selected,
+        available_providers,
+    )
+    return selected
 
 
 def build_app(det_size: tuple[int, int], providers: list[str]) -> FaceAnalysis:
@@ -145,7 +207,9 @@ def normalize_embedding(embedding: np.ndarray) -> np.ndarray:
     return embedding / norm
 
 
-def build_reference_embedding(app: FaceAnalysis, refs_dir: Path) -> np.ndarray:
+def build_reference_embedding(
+    app: FaceAnalysis, refs_dir: Path, max_image_size: int
+) -> np.ndarray:
     reference_images = collect_images(refs_dir, exclude_dirs={refs_dir / "matches"})
     LOGGER.info("Found %d reference images in %s", len(reference_images), refs_dir)
     if not reference_images:
@@ -153,7 +217,7 @@ def build_reference_embedding(app: FaceAnalysis, refs_dir: Path) -> np.ndarray:
 
     embeddings: list[np.ndarray] = []
     for image_path in reference_images:
-        image = load_image(image_path)
+        image = load_image(image_path, max_image_size)
         if image is None:
             LOGGER.warning("Skipping unreadable reference image: %s", image_path)
             continue
@@ -208,6 +272,7 @@ def scan_photos(
     target_embedding: np.ndarray,
     threshold: float,
     matched_photos_dir: Path,
+    max_image_size: int,
 ) -> tuple[list[MatchResult], int]:
     photos = collect_images(photos_dir, exclude_dirs={refs_dir})
     LOGGER.info("Found %d candidate photos in %s", len(photos), photos_dir)
@@ -217,7 +282,7 @@ def scan_photos(
     for index, photo_path in enumerate(photos, start=1):
         if index == 1 or index % 25 == 0:
             LOGGER.info("Processing photo %d/%d: %s", index, len(photos), photo_path)
-        image = load_image(photo_path)
+        image = load_image(photo_path, max_image_size)
         if image is None:
             unreadable_count += 1
             LOGGER.warning("Skipping unreadable photo: %s", photo_path)
@@ -305,19 +370,21 @@ def create_run_directory(refs_dir: Path) -> Path:
 def main() -> None:
     log_path = configure_logging()
     args = parse_args()
+    providers = resolve_providers(args.providers)
     LOGGER.info(
-        "Starting run with photos_dir=%s refs_dir=%s threshold=%s providers=%s det_size=%s cwd=%s",
+        "Starting run with photos_dir=%s refs_dir=%s threshold=%s providers=%s det_size=%s max_image_size=%s cwd=%s",
         args.photos_dir,
         args.refs_dir,
         args.threshold,
-        args.providers,
+        providers,
         tuple(args.det_size),
+        args.max_image_size,
         Path.cwd(),
     )
     validate_inputs(args.photos_dir, args.refs_dir)
 
-    app = build_app(tuple(args.det_size), args.providers)
-    target_embedding = build_reference_embedding(app, args.refs_dir)
+    app = build_app(tuple(args.det_size), providers)
+    target_embedding = build_reference_embedding(app, args.refs_dir, args.max_image_size)
 
     run_dir = create_run_directory(args.refs_dir)
     matched_photos_dir = run_dir / "matched_photos"
@@ -330,6 +397,7 @@ def main() -> None:
         target_embedding=target_embedding,
         threshold=args.threshold,
         matched_photos_dir=matched_photos_dir,
+        max_image_size=args.max_image_size,
     )
     write_results_csv(csv_path, results)
 
