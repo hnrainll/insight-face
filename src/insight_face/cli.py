@@ -174,6 +174,7 @@ def resolve_providers(requested_providers: list[str] | None) -> list[str]:
         return requested_providers
 
     available_providers = ort.get_available_providers()
+    LOGGER.info("Available ONNX Runtime providers: %s", available_providers)
     preferred_order = [
         "CoreMLExecutionProvider",
         "CPUExecutionProvider",
@@ -197,7 +198,29 @@ def build_app(det_size: tuple[int, int], providers: list[str]) -> FaceAnalysis:
     app = FaceAnalysis(name="buffalo_l", providers=providers)
     ctx_id = -1 if providers == ["CPUExecutionProvider"] else 0
     app.prepare(ctx_id=ctx_id, det_size=det_size)
+    log_model_providers(app)
     return app
+
+
+def log_model_providers(app: FaceAnalysis) -> None:
+    models = getattr(app, "models", {})
+    if not models:
+        LOGGER.warning("InsightFace did not expose model provider details.")
+        return
+
+    for model_name, model in models.items():
+        session = getattr(model, "session", None)
+        if session is None:
+            LOGGER.info("Model '%s' does not expose an ONNX Runtime session.", model_name)
+            continue
+
+        try:
+            active_providers = session.get_providers()
+        except Exception:
+            LOGGER.exception("Could not read providers for model '%s'", model_name)
+            continue
+
+        LOGGER.info("Model '%s' active providers: %s", model_name, active_providers)
 
 
 def normalize_embedding(embedding: np.ndarray) -> np.ndarray:
