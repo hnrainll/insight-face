@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import argparse
 import csv
+import faulthandler
+import logging
 import shutil
 import sys
+import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +17,8 @@ from PIL import Image, UnidentifiedImageError
 
 
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+LOGGER = logging.getLogger("insight_face")
+FAULT_LOG_HANDLE = None
 
 
 @dataclass
@@ -24,6 +29,44 @@ class MatchResult:
     matched_faces: int
     face_boxes: str
     copy_status: str
+
+
+def configure_logging() -> Path:
+    global FAULT_LOG_HANDLE
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    logs_dir = Path.cwd() / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    log_path = logs_dir / f"insight-face-{timestamp}.log"
+
+    FAULT_LOG_HANDLE = log_path.open("a", encoding="utf-8", buffering=1)
+
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    LOGGER.handlers.clear()
+    LOGGER.setLevel(logging.INFO)
+    LOGGER.propagate = False
+
+    file_handler = logging.StreamHandler(FAULT_LOG_HANDLE)
+    file_handler.setFormatter(formatter)
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setFormatter(formatter)
+
+    LOGGER.addHandler(file_handler)
+    LOGGER.addHandler(console_handler)
+
+    logging.captureWarnings(True)
+    warning_logger = logging.getLogger("py.warnings")
+    warning_logger.handlers.clear()
+    warning_logger.setLevel(logging.WARNING)
+    warning_logger.propagate = False
+    warning_handler = logging.StreamHandler(FAULT_LOG_HANDLE)
+    warning_handler.setFormatter(formatter)
+    warning_logger.addHandler(warning_handler)
+
+    warnings.simplefilter("default")
+    faulthandler.enable(file=FAULT_LOG_HANDLE, all_threads=True)
+    LOGGER.info("Logging to %s", log_path)
+    return log_path
 
 
 def parse_args() -> argparse.Namespace:
@@ -88,6 +131,7 @@ def load_image(image_path: Path) -> np.ndarray | None:
 
 
 def build_app(det_size: tuple[int, int], providers: list[str]) -> FaceAnalysis:
+    LOGGER.info("Initializing InsightFace with providers=%s det_size=%s", providers, det_size)
     app = FaceAnalysis(name="buffalo_l", providers=providers)
     ctx_id = -1 if providers == ["CPUExecutionProvider"] else 0
     app.prepare(ctx_id=ctx_id, det_size=det_size)
@@ -103,6 +147,7 @@ def normalize_embedding(embedding: np.ndarray) -> np.ndarray:
 
 def build_reference_embedding(app: FaceAnalysis, refs_dir: Path) -> np.ndarray:
     reference_images = collect_images(refs_dir, exclude_dirs={refs_dir / "matches"})
+    LOGGER.info("Found %d reference images in %s", len(reference_images), refs_dir)
     if not reference_images:
         raise SystemExit(f"No reference images found in: {refs_dir}")
 
@@ -110,11 +155,11 @@ def build_reference_embedding(app: FaceAnalysis, refs_dir: Path) -> np.ndarray:
     for image_path in reference_images:
         image = load_image(image_path)
         if image is None:
-            print(f"Skipping unreadable reference image: {image_path}", file=sys.stderr)
+            LOGGER.warning("Skipping unreadable reference image: %s", image_path)
             continue
         faces = app.get(image)
         if not faces:
-            print(f"No face found in reference image: {image_path}", file=sys.stderr)
+            LOGGER.warning("No face found in reference image: %s", image_path)
             continue
 
         # Reference images should contain the target prominently. Use the largest face.
@@ -165,14 +210,17 @@ def scan_photos(
     matched_photos_dir: Path,
 ) -> tuple[list[MatchResult], int]:
     photos = collect_images(photos_dir, exclude_dirs={refs_dir})
+    LOGGER.info("Found %d candidate photos in %s", len(photos), photos_dir)
     results: list[MatchResult] = []
     unreadable_count = 0
 
-    for photo_path in photos:
+    for index, photo_path in enumerate(photos, start=1):
+        if index == 1 or index % 25 == 0:
+            LOGGER.info("Processing photo %d/%d: %s", index, len(photos), photo_path)
         image = load_image(photo_path)
         if image is None:
             unreadable_count += 1
-            print(f"Skipping unreadable photo: {photo_path}", file=sys.stderr)
+            LOGGER.warning("Skipping unreadable photo: %s", photo_path)
             continue
 
         faces = app.get(image)
@@ -192,6 +240,13 @@ def scan_photos(
             continue
 
         copied_path, copy_status = copy_photo(photo_path, matched_photos_dir, photos_dir)
+        LOGGER.info(
+            "Matched photo: source=%s score=%.4f faces=%d copy_status=%s",
+            photo_path,
+            best_score,
+            len(matched_boxes),
+            copy_status,
+        )
         results.append(
             MatchResult(
                 source_path=photo_path,
@@ -248,7 +303,17 @@ def create_run_directory(refs_dir: Path) -> Path:
 
 
 def main() -> None:
+    log_path = configure_logging()
     args = parse_args()
+    LOGGER.info(
+        "Starting run with photos_dir=%s refs_dir=%s threshold=%s providers=%s det_size=%s cwd=%s",
+        args.photos_dir,
+        args.refs_dir,
+        args.threshold,
+        args.providers,
+        tuple(args.det_size),
+        Path.cwd(),
+    )
     validate_inputs(args.photos_dir, args.refs_dir)
 
     app = build_app(tuple(args.det_size), args.providers)
@@ -268,11 +333,22 @@ def main() -> None:
     )
     write_results_csv(csv_path, results)
 
-    print(f"Run directory: {run_dir}")
-    print(f"Matched photos: {len(results)}")
-    print(f"Unreadable photos skipped: {unreadable_count}")
-    print(f"CSV written to: {csv_path}")
+    LOGGER.info("Run directory: %s", run_dir)
+    LOGGER.info("Matched photos: %d", len(results))
+    LOGGER.info("Unreadable photos skipped: %d", unreadable_count)
+    LOGGER.info("CSV written to: %s", csv_path)
+    LOGGER.info("Run complete. Log file: %s", log_path)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        LOGGER.exception("Unhandled exception during execution")
+        raise
+    finally:
+        if FAULT_LOG_HANDLE is not None:
+            faulthandler.disable()
+            FAULT_LOG_HANDLE.flush()
+            FAULT_LOG_HANDLE.close()
+        logging.shutdown()

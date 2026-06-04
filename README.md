@@ -41,3 +41,5 @@ Each run creates a timestamped directory under `refs_dir/matches/`:
 - `matched_photos/`
 
 The original photos are never modified.
+
+Runtime logs are written to `./logs/` under the directory where you launch the command.
