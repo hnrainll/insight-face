@@ -100,16 +100,16 @@ def parse_args() -> argparse.Namespace:
         type=int,
         nargs=2,
         metavar=("WIDTH", "HEIGHT"),
-        default=(480, 480),
-        help="Detection input size. Default: 480 480",
+        default=(640, 640),
+        help="Detection input size. Default: 640 640",
     )
     parser.add_argument(
         "--max-image-size",
         type=int,
-        default=1600,
+        default=0,
         help=(
             "Resize images before detection so the longest edge is at most this size. "
-            "Use 0 to disable resizing. Default: 1600"
+            "Use 0 to disable resizing. Default: 0"
         ),
     )
     return parser.parse_args()

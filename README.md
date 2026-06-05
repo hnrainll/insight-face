@@ -79,8 +79,8 @@ uv run insight-face \
   --photos-dir ./data/photos \
   --refs-dir ./data/refs/alice \
   --threshold 0.45 \
-  --det-size 480 480 \
-  --max-image-size 1600 \
+  --det-size 640 640 \
+  --max-image-size 0 \
   --providers CPUExecutionProvider
 ```
 
@@ -89,8 +89,8 @@ uv run insight-face \
 - `--photos-dir`：待扫描照片目录，必填
 - `--refs-dir`：参考照片目录，必填
 - `--threshold`：匹配阈值，默认 `0.45`
-- `--det-size`：人脸检测输入尺寸，默认 `480 480`
-- `--max-image-size`：检测前将图片最长边缩放到该值以内，默认 `1600`，设为 `0` 表示不缩放
+- `--det-size`：人脸检测输入尺寸，默认 `640 640`
+- `--max-image-size`：检测前将图片最长边缩放到该值以内，默认 `0`，即不缩放
 - `--providers`：ONNX Runtime provider，默认 `CPUExecutionProvider`
 
 ## 输出结果
@@ -143,7 +143,7 @@ logs/
 
 - 如果误报偏多，可以适当提高 `--threshold`，例如从 `0.45` 调到 `0.5` 或 `0.55`
 - 如果漏检偏多，可以先补充更清晰的参考图，再考虑略微降低 `--threshold`
-- 大图很多时，保留默认的 `--max-image-size 1600` 通常更稳妥，速度也更好
+- 如果大图很多，设置 `--max-image-size 1600` 或其他上限，通常能减少检测耗时和内存占用
 - CPU 模式兼容性最好；如果你已经正确安装支持 GPU 的 ONNX Runtime，可以自行指定其他 provider
 
 ## 注意事项
